@@ -27,6 +27,7 @@ type SlackAPI interface {
 	GetConversationHistory(params *slack.GetConversationHistoryParameters) (*slack.GetConversationHistoryResponse, error)
 	GetConversationReplies(params *slack.GetConversationRepliesParameters) ([]slack.Message, bool, string, error)
 	GetUsersContext(ctx context.Context, options ...slack.GetUsersOption) ([]slack.User, error)
+	GetUserGroupsContext(ctx context.Context, options ...slack.GetUserGroupsOption) ([]slack.UserGroup, error)
 	GetUsersInConversationContext(ctx context.Context, params *slack.GetUsersInConversationParameters) ([]string, string, error)
 	GetUserInfo(user string) (*slack.User, error)
 	GetEmoji() (map[string]string, error)
@@ -624,6 +625,18 @@ func (c *Client) GetUsers(ctx context.Context) ([]slack.User, error) {
 		return nil, fmt.Errorf("getting users: %w", err)
 	}
 	return users, nil
+}
+
+// GetUserGroups retrieves all user groups ("subteams") in the workspace,
+// including disabled/deleted ones so that mentions of since-removed groups
+// in historical messages still resolve to a handle. usergroups.list is
+// workspace-scoped and not paginated — a single call returns everything.
+func (c *Client) GetUserGroups(ctx context.Context) ([]slack.UserGroup, error) {
+	groups, err := c.api.GetUserGroupsContext(ctx, slack.GetUserGroupsOptionIncludeDisabled(true))
+	if err != nil {
+		return nil, fmt.Errorf("getting user groups: %w", err)
+	}
+	return groups, nil
 }
 
 // ListCustomEmoji fetches the workspace's custom emoji list via Slack's

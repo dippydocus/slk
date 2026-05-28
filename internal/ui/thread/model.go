@@ -98,6 +98,7 @@ type Model struct {
 	avatarFn          messages.AvatarFunc
 	userNames         map[string]string
 	channelNames      map[string]string
+	usergroupNames    map[string]string
 	vp                viewport.Model
 	reactionNavActive bool
 	reactionNavIndex  int
@@ -130,18 +131,21 @@ type Model struct {
 	// separator" prefix that View() prepends to viewContent. Rebuilt only
 	// when its inputs (width, replyCount, parent identity, parent text,
 	// userNames, channelNames) change. On a plain j/k it is reused as-is.
-	chromeCache         string
-	chromeCacheValid    bool
-	chromeWidth         int
-	chromeReplyCount    int
-	chromeUserNamesV    uint64 // version of the userNames map at build time
-	chromeChannelNamesV uint64 // version of the channelNames map at build time
+	chromeCache           string
+	chromeCacheValid      bool
+	chromeWidth           int
+	chromeReplyCount      int
+	chromeUserNamesV      uint64 // version of the userNames map at build time
+	chromeChannelNamesV   uint64 // version of the channelNames map at build time
+	chromeUsergroupNamesV uint64 // version of the usergroupNames map at build time
 
-	// userNamesV / channelNamesV are bumped every time SetUserNames /
-	// SetChannelNames replaces the map. Used by chromeCache (and any other
-	// cache that depends on these maps) to detect changes without hashing.
-	userNamesV    uint64
-	channelNamesV uint64
+	// userNamesV / channelNamesV / usergroupNamesV are bumped every time
+	// SetUserNames / SetChannelNames / SetUserGroupNames replaces the map.
+	// Used by chromeCache (and any other cache that depends on these maps)
+	// to detect changes without hashing.
+	userNamesV      uint64
+	channelNamesV   uint64
+	usergroupNamesV uint64
 
 	// Mouse selection state. selRange is the user's drag selection.
 	// replyIDToIdx maps reply TS -> entry index in m.cache for O(1)
@@ -622,6 +626,15 @@ func (m *Model) PatchUserName(userID, displayName string) {
 func (m *Model) SetChannelNames(names map[string]string) {
 	m.channelNames = names
 	m.channelNamesV++
+	m.InvalidateCache()
+}
+
+// SetUserGroupNames sets the usergroup ID -> handle map used to resolve
+// bare <!subteam^S123> mentions in thread replies. Bumps usergroupNamesV
+// unconditionally; see SetUserNames for the rationale.
+func (m *Model) SetUserGroupNames(names map[string]string) {
+	m.usergroupNames = names
+	m.usergroupNamesV++
 	m.InvalidateCache()
 }
 
@@ -1216,7 +1229,8 @@ func (m *Model) View(height, width int) string {
 		m.chromeWidth != width ||
 		m.chromeReplyCount != chromeReplyCount ||
 		m.chromeUserNamesV != m.userNamesV ||
-		m.chromeChannelNamesV != m.channelNamesV {
+		m.chromeChannelNamesV != m.channelNamesV ||
+		m.chromeUsergroupNamesV != m.usergroupNamesV {
 		replyLabel := "replies"
 		if chromeReplyCount == 1 {
 			replyLabel = "reply"
@@ -1239,6 +1253,7 @@ func (m *Model) View(height, width int) string {
 		m.chromeReplyCount = chromeReplyCount
 		m.chromeUserNamesV = m.userNamesV
 		m.chromeChannelNamesV = m.channelNamesV
+		m.chromeUsergroupNamesV = m.usergroupNamesV
 	}
 	chrome := m.chromeCache
 	chromeHeight := m.chromeHeight
@@ -1704,12 +1719,13 @@ func (m *Model) renderThreadMessage(msg messages.MessageItem, width int, userNam
 	// Mirrors the messages-pane named-return `flushes` slice.
 	var flushes []func(io.Writer) error
 	bodyOpts := messages.RenderSlackMarkdownOpts{
-		UserNames:    userNames,
-		ChannelNames: channelNames,
-		PlaceCtx:     m.emojiCtx.PlaceCtx,
-		EmojiCells:   m.emojiCtx.Cells,
-		Customs:      m.emojiCtx.Customs,
-		EmojiFlushes: &flushes,
+		UserNames:      userNames,
+		ChannelNames:   channelNames,
+		UserGroupNames: m.usergroupNames,
+		PlaceCtx:       m.emojiCtx.PlaceCtx,
+		EmojiCells:     m.emojiCtx.Cells,
+		Customs:        m.emojiCtx.Customs,
+		EmojiFlushes:   &flushes,
 	}
 	text := styles.MessageText.Render(messages.WordWrap(messages.RenderSlackMarkdownWith(messages.MessageTextSource(msg), bodyOpts), contentWidth))
 

@@ -1685,6 +1685,15 @@ func (a *App) SetUserNames(names map[string]string) {
 	a.threadCompose.SetUsers(users)
 }
 
+// SetUserGroupNames seeds the renderers' usergroup-id -> handle map so
+// inbound <!subteam^S123> mentions resolve to @handle. Fanned out to the
+// three message-rendering panes, mirroring SetChannelNames.
+func (a *App) SetUserGroupNames(names map[string]string) {
+	a.messagepane.SetUserGroupNames(names)
+	a.threadPanel.SetUserGroupNames(names)
+	a.threadsView.SetUserGroupNames(names)
+}
+
 // seedNewMessagePicker snapshots the current workspace's user list
 // into the new-message picker and configures the self-exclusion.
 // Called when ModeNewMessage is entered so the modal always sees a

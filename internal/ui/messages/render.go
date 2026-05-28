@@ -47,6 +47,21 @@ var (
 	// raw <#CID> token.
 	channelMentionRe = regexp.MustCompile(`<#([A-Z0-9]+)(?:\|([^>]+))?>`)
 
+	// User-group ("subteam") mentions. Slack's rich-text → mrkdwn path
+	// emits the bare form <!subteam^S123> (the rich_text element carries
+	// only the usergroup ID, no handle), so resolving to a readable
+	// @handle requires the usergroupNames map. Group 1 is the ID; group 2
+	// (optional, undocumented but seen in some payloads) is an inline
+	// label. We resolve map-first so renamed groups show their current
+	// handle, matching how Slack itself re-renders them.
+	subteamMentionRe = regexp.MustCompile(`<!subteam\^([A-Z0-9]+)(?:\|([^>]+))?>`)
+	// Broadcast mentions: <!here> <!channel> <!everyone> -> @here etc.
+	broadcastMentionRe = regexp.MustCompile(`<!(here|channel|everyone)>`)
+	// Team mentions: <!team^T123> (or <!team^T123|label>). We don't fetch
+	// team names, so this just strips the raw token to a readable @team
+	// rather than leaking the wire form.
+	teamMentionRe = regexp.MustCompile(`<!team\^[A-Z0-9]+(?:\|[^>]+)?>`)
+
 	// Slack escapes &, <, > in user-typed text per
 	// https://api.slack.com/reference/surfaces/formatting#escaping.
 	// We decode AFTER all markup regexes (which consume legitimate
@@ -606,8 +621,9 @@ func SidebarMutedFgANSI() string {
 // path. nil disables flush collection (cold-only callers, or callers
 // that don't care about flushes — e.g., tests).
 type RenderSlackMarkdownOpts struct {
-	UserNames    map[string]string
-	ChannelNames map[string]string
+	UserNames      map[string]string
+	ChannelNames   map[string]string
+	UserGroupNames map[string]string // usergroup ID -> handle, for <!subteam^…> mentions
 
 	// Emoji-image opts (zero values disable the image path).
 	PlaceCtx     emojiutil.PlaceContext
@@ -621,16 +637,18 @@ type RenderSlackMarkdownOpts struct {
 // like <@U1234> are resolved to display names. If channelNames is provided,
 // bare <#C1234> channel mentions (without an embedded name) are resolved
 // to #channel-name; mentions that already carry the embedded |name form
-// don't need the map.
+// don't need the map. If usergroupNames is provided, bare <!subteam^S123>
+// group mentions are resolved to @handle.
 //
-// RenderSlackMarkdown is the legacy 3-arg entry point preserved for all
+// RenderSlackMarkdown is the legacy entry point preserved for all
 // callers that don't need emoji-image rendering (tests, threads view
 // preview, etc.). New code should use RenderSlackMarkdownWith to get the
 // image-path branch.
-func RenderSlackMarkdown(text string, userNames map[string]string, channelNames map[string]string) string {
+func RenderSlackMarkdown(text string, userNames, channelNames, usergroupNames map[string]string) string {
 	return RenderSlackMarkdownWith(text, RenderSlackMarkdownOpts{
-		UserNames:    userNames,
-		ChannelNames: channelNames,
+		UserNames:      userNames,
+		ChannelNames:   channelNames,
+		UserGroupNames: usergroupNames,
 	})
 }
 
@@ -680,6 +698,7 @@ func RenderSlackMarkdownWith(text string, opts RenderSlackMarkdownOpts) string {
 func renderInlineFormattingWith(text string, opts RenderSlackMarkdownOpts) string {
 	userNames := opts.UserNames
 	channelNames := opts.ChannelNames
+	usergroupNames := opts.UserGroupNames
 	// Inline code (before bold/italic to avoid conflicts inside code)
 	text = inlineCodeRe.ReplaceAllStringFunc(text, func(match string) string {
 		inner := inlineCodeRe.FindStringSubmatch(match)[1]
@@ -760,6 +779,33 @@ func renderInlineFormattingWith(text string, opts RenderSlackMarkdownOpts) strin
 		}
 		return mentionStyle().Render("@" + name)
 	})
+
+	// User-group mentions: <!subteam^S123> -> @handle. Resolve map-first
+	// (current handle), then the inline label if present, then a generic
+	// "group" fallback so we never leak the raw token.
+	text = subteamMentionRe.ReplaceAllStringFunc(text, func(match string) string {
+		parts := subteamMentionRe.FindStringSubmatch(match)
+		id, label := parts[1], parts[2]
+		name := ""
+		if usergroupNames != nil {
+			name = usergroupNames[id]
+		}
+		if name == "" {
+			name = label
+		}
+		if name == "" {
+			name = "group"
+		}
+		return mentionStyle().Render("@" + strings.TrimPrefix(name, "@"))
+	})
+
+	// Broadcast mentions: <!here>/<!channel>/<!everyone> -> @here etc.
+	text = broadcastMentionRe.ReplaceAllStringFunc(text, func(match string) string {
+		return mentionStyle().Render("@" + broadcastMentionRe.FindStringSubmatch(match)[1])
+	})
+
+	// Team mentions: <!team^T123> -> @team (we don't resolve team names).
+	text = teamMentionRe.ReplaceAllString(text, mentionStyle().Render("@team"))
 
 	// Emoji resolution.
 	//

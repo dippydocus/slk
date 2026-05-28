@@ -94,10 +94,18 @@ func (a sectionsProviderAdapter) OrderedSlackSections() []sidebar.SectionMeta {
 
 // WorkspaceContext holds all state for a single connected workspace.
 type WorkspaceContext struct {
-	Client      *slackclient.Client
-	ConnMgr     *slackclient.ConnectionManager
-	RTMHandler  *rtmEventHandler
-	UserNames   map[string]string
+	Client     *slackclient.Client
+	ConnMgr    *slackclient.ConnectionManager
+	RTMHandler *rtmEventHandler
+	UserNames  map[string]string
+	// UserGroupNames maps a usergroup ("subteam") ID to its @-mentionable
+	// handle, for resolving <!subteam^S123> mentions to a readable
+	// @handle. Built once at connect from a synchronous usergroups.list
+	// fetch and never mutated afterward — so the single reference is
+	// safely shared by reference with the UI panes (cf. the per-pane
+	// SetUserGroupNames calls). Do NOT replicate the racy in-place writes
+	// done to UserNames from the background users.list goroutine.
+	UserGroupNames map[string]string
 	// AvatarURLs maps userID -> avatar image URL. Populated from the
 	// local users cache at connect time (synchronous, before any
 	// goroutines spin up) and refreshed from the background
@@ -121,7 +129,7 @@ type WorkspaceContext struct {
 	// background users.list fetch and any on-demand resolveUser calls.
 	// Used during channel construction to bucket app DMs into a separate
 	// "Apps" sidebar section.
-	BotUserIDs        map[string]bool
+	BotUserIDs map[string]bool
 	// SectionStore holds the user's Slack-native sidebar sections for
 	// this workspace. Nil when use_slack_sections is disabled, the
 	// REST bootstrap failed, or this workspace hasn't connected yet.
@@ -150,7 +158,7 @@ type WorkspaceContext struct {
 	// after a failed one. The UI uses it to decide whether to draw
 	// the "Threads list unavailable" banner.
 	SubscriptionsAvailable bool
-	Channels    []sidebar.ChannelItem
+	Channels               []sidebar.ChannelItem
 	// FinderItems is the merged list shown in the Ctrl+T finder. Initially
 	// contains only joined channels; the BrowseableChannelsLoadedMsg pipeline
 	// extends it with non-joined public channels in the background.
@@ -1363,6 +1371,7 @@ func run() error {
 			Channels:         wctx.Channels,
 			FinderItems:      wctx.FinderItems,
 			UserNames:        wctx.UserNames,
+			UserGroupNames:   wctx.UserGroupNames,
 			ExternalUsers:    external,
 			UserID:           wctx.UserID,
 			CustomEmoji:      wctx.CustomEmoji,
@@ -1474,6 +1483,7 @@ func run() error {
 			handler := &rtmEventHandler{
 				program:         p,
 				userNames:       wctx.UserNames,
+				usergroupNames:  wctx.UserGroupNames,
 				tsFormat:        tsFormat,
 				db:              db,
 				workspaceID:     teamID,
@@ -1515,6 +1525,7 @@ func run() error {
 				Channels:         wctx.Channels,
 				FinderItems:      wctx.FinderItems,
 				UserNames:        wctx.UserNames,
+				UserGroupNames:   wctx.UserGroupNames,
 				ExternalUsers:    external,
 				UserID:           wctx.UserID,
 				CustomEmoji:      wctx.CustomEmoji, // empty at this point; filled by the goroutine below
@@ -1546,19 +1557,19 @@ func run() error {
 			// Resolve unknown DM user names in background
 			if len(wctx.UnresolvedDMs) > 0 {
 				go func() {
-				for _, dm := range wctx.UnresolvedDMs {
-					resolved, isBot := resolveUser(wctx.Client, dm.UserID, wctx.UserNames, db, avatarCache)
-					if isBot {
-						wctx.BotUserIDs[dm.UserID] = true
+					for _, dm := range wctx.UnresolvedDMs {
+						resolved, isBot := resolveUser(wctx.Client, dm.UserID, wctx.UserNames, db, avatarCache)
+						if isBot {
+							wctx.BotUserIDs[dm.UserID] = true
+						}
+						if resolved != dm.UserID {
+							p.Send(ui.DMNameResolvedMsg{
+								ChannelID:   dm.ChannelID,
+								DisplayName: resolved,
+								IsBot:       isBot,
+							})
+						}
 					}
-					if resolved != dm.UserID {
-						p.Send(ui.DMNameResolvedMsg{
-							ChannelID:   dm.ChannelID,
-							DisplayName: resolved,
-							IsBot:       isBot,
-						})
-					}
-				}
 				}()
 			}
 		}(ot.Token)
@@ -1605,6 +1616,7 @@ func connectWorkspace(ctx context.Context, token slackclient.Token, db *cache.DB
 		TeamName:             token.TeamName,
 		UserID:               client.UserID(),
 		UserNames:            make(map[string]string),
+		UserGroupNames:       make(map[string]string),
 		AvatarURLs:           &sync.Map{},
 		UserNamesByHandle:    make(map[string]string),
 		BotUserIDs:           make(map[string]bool),
@@ -1809,6 +1821,23 @@ func connectWorkspace(ctx context.Context, token slackclient.Token, db *cache.DB
 		wctx.Channels = append(wctx.Channels, item)
 		finderItem.LastVisited = wctx.LastVisitedByChannel[ch.ID]
 		wctx.FinderItems = append(wctx.FinderItems, finderItem)
+	}
+
+	// Fetch user groups ("subteams") synchronously so the ID -> handle map
+	// is populated before WorkspaceReadyMsg / first paint. Without this,
+	// <!subteam^S123> mentions would render the generic @group fallback
+	// until a relaunch (there is no mid-session re-resolution path).
+	// Best-effort: on error we log and leave the map empty.
+	if groups, err := client.GetUserGroups(ctx); err != nil {
+		log.Printf("Warning: fetching user groups for team=%s: %v", token.TeamName, err)
+	} else {
+		for _, g := range groups {
+			handle := g.Handle
+			if handle == "" {
+				handle = g.ID
+			}
+			wctx.UserGroupNames[g.ID] = handle
+		}
 	}
 
 	// Fetch unread counts
@@ -2249,12 +2278,12 @@ func markChannelReadAsync(
 // Allocated only when debuglog.Enabled(); enrichCachedRow checks for
 // nil and skips the time.Now() / time.Since() calls otherwise.
 type enrichPerfStats struct {
-	getUserCalls    int
-	getUserTotal    time.Duration
-	getReactCalls   int
-	getReactTotal   time.Duration
-	unmarshalCalls  int
-	unmarshalTotal  time.Duration
+	getUserCalls   int
+	getUserTotal   time.Duration
+	getReactCalls  int
+	getReactTotal  time.Duration
+	unmarshalCalls int
+	unmarshalTotal time.Duration
 }
 
 func loadCachedMessages(
@@ -2781,13 +2810,14 @@ func bootstrapPresenceAndDND(ctx context.Context, wctx *WorkspaceContext, progra
 // rtmEventHandler bridges WebSocket events into bubbletea messages via p.Send()
 // and caches all incoming messages to the SQLite database.
 type rtmEventHandler struct {
-	program     *tea.Program
-	userNames   map[string]string
-	tsFormat    string
-	db          *cache.DB
-	workspaceID string
-	connected   bool
-	isActive    func() bool
+	program        *tea.Program
+	userNames      map[string]string
+	usergroupNames map[string]string
+	tsFormat       string
+	db             *cache.DB
+	workspaceID    string
+	connected      bool
+	isActive       func() bool
 
 	// Notifications
 	notifier        *notify.Notifier
@@ -2883,7 +2913,7 @@ func (h *rtmEventHandler) OnMessage(channelID, userID, ts, text, threadTS, subty
 			if chType == "dm" || chType == "group_dm" {
 				title = h.workspaceName + ": " + senderName
 			}
-			body := senderName + ": " + notify.StripSlackMarkup(text, h.userNames)
+			body := senderName + ": " + notify.StripSlackMarkup(text, h.userNames, h.usergroupNames)
 			go h.notifier.Notify(title, body)
 		}
 	}

@@ -181,12 +181,13 @@ type (
 		IsExternal bool
 	}
 	WorkspaceSwitchedMsg struct {
-		TeamID      string
-		TeamName    string
-		Theme       string // resolved theme name (per-workspace or global default)
-		Channels    []sidebar.ChannelItem
-		FinderItems []channelfinder.Item
-		UserNames   map[string]string
+		TeamID         string
+		TeamName       string
+		Theme          string // resolved theme name (per-workspace or global default)
+		Channels       []sidebar.ChannelItem
+		FinderItems    []channelfinder.Item
+		UserNames      map[string]string
+		UserGroupNames map[string]string // usergroup ID -> handle, for <!subteam^…> mentions
 		// ExternalUsers maps userID -> true for users this workspace
 		// considers Slack Connect / shared-channel guests. Hydrated from
 		// cache.User.IsExternal so the mention picker can flag externals
@@ -240,12 +241,13 @@ type (
 		MemberIDs []string
 	}
 	WorkspaceReadyMsg struct {
-		TeamID      string
-		TeamName    string
-		Theme       string // resolved theme name (per-workspace or global default)
-		Channels    []sidebar.ChannelItem
-		FinderItems []channelfinder.Item
-		UserNames   map[string]string
+		TeamID         string
+		TeamName       string
+		Theme          string // resolved theme name (per-workspace or global default)
+		Channels       []sidebar.ChannelItem
+		FinderItems    []channelfinder.Item
+		UserNames      map[string]string
+		UserGroupNames map[string]string // usergroup ID -> handle, for <!subteam^…> mentions
 		// ExternalUsers maps userID -> true for users this workspace
 		// considers Slack Connect / shared-channel guests. Hydrated from
 		// cache.User.IsExternal so the mention picker can flag externals
@@ -294,7 +296,7 @@ type (
 		UserID      string
 		WorkspaceID string
 	}
-	TypingExpiredMsg struct{}
+	TypingExpiredMsg  struct{}
 	PresenceChangeMsg struct {
 		UserID   string
 		Presence string

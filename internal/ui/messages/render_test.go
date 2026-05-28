@@ -25,7 +25,7 @@ import (
 // or their own URL auto-detection, and the duplicated URL was visual noise.
 func TestLabeledLinkShowsLabelAndOSC8(t *testing.T) {
 	in := "see <https://example.com/doc|the document> for details"
-	out := RenderSlackMarkdown(in, nil, nil)
+	out := RenderSlackMarkdown(in, nil, nil, nil)
 	plain := ansi.Strip(out)
 
 	if !strings.Contains(plain, "the document") {
@@ -44,7 +44,7 @@ func TestLabeledLinkShowsLabelAndOSC8(t *testing.T) {
 // hyperlink escape so it's clickable.
 func TestBareLinkOSC8(t *testing.T) {
 	in := "go to <https://example.com>"
-	out := RenderSlackMarkdown(in, nil, nil)
+	out := RenderSlackMarkdown(in, nil, nil, nil)
 	plain := ansi.Strip(out)
 
 	if !strings.Contains(plain, "https://example.com") {
@@ -75,7 +75,7 @@ func TestIntraWordUnderscoreNotItalicized(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			out := RenderSlackMarkdown(tc.in, nil, nil)
+			out := RenderSlackMarkdown(tc.in, nil, nil, nil)
 			plain := ansi.Strip(out)
 			if plain != tc.want {
 				t.Errorf("RenderSlackMarkdown(%q) plain = %q, want %q", tc.in, plain, tc.want)
@@ -104,7 +104,7 @@ func TestItalicPreservedAtWordBoundaries(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			out := RenderSlackMarkdown(tc.in, nil, nil)
+			out := RenderSlackMarkdown(tc.in, nil, nil, nil)
 			plain := ansi.Strip(out)
 			if plain != tc.wantPlain {
 				t.Errorf("RenderSlackMarkdown(%q) plain = %q, want %q", tc.in, plain, tc.wantPlain)
@@ -125,7 +125,7 @@ func TestItalicPreservedAtWordBoundaries(t *testing.T) {
 // the rich_text -> markdown round-trip, so this form arrives often.
 func TestLabeledMailtoLinkRendersJustEmail(t *testing.T) {
 	in := "ping <mailto:gammons@gmail.com|gammons@gmail.com> when ready"
-	out := RenderSlackMarkdown(in, nil, nil)
+	out := RenderSlackMarkdown(in, nil, nil, nil)
 	plain := ansi.Strip(out)
 
 	if !strings.Contains(plain, "gammons@gmail.com") {
@@ -150,7 +150,7 @@ func TestLabeledMailtoLinkRendersJustEmail(t *testing.T) {
 // preserved in the OSC 8 hyperlink target.
 func TestBareMailtoLinkRendersJustEmail(t *testing.T) {
 	in := "contact <mailto:gammons@gmail.com>"
-	out := RenderSlackMarkdown(in, nil, nil)
+	out := RenderSlackMarkdown(in, nil, nil, nil)
 	plain := ansi.Strip(out)
 
 	if !strings.Contains(plain, "gammons@gmail.com") {
@@ -170,7 +170,7 @@ func TestBareMailtoLinkRendersJustEmail(t *testing.T) {
 // https?:// so channel mentions fall through to channelMentionRe.
 func TestChannelMentionStillRendersWithHash(t *testing.T) {
 	in := "see <#C123|general>"
-	out := ansi.Strip(RenderSlackMarkdown(in, nil, nil))
+	out := ansi.Strip(RenderSlackMarkdown(in, nil, nil, nil))
 
 	if !strings.Contains(out, "#general") {
 		t.Errorf("expected '#general' in output (channel mention should keep #), got %q", out)
@@ -181,7 +181,7 @@ func TestChannelMentionStillRendersWithHash(t *testing.T) {
 // userNames map and retain their @ prefix.
 func TestUserMentionResolvesAndKeepsAt(t *testing.T) {
 	in := "hi <@U99>"
-	out := ansi.Strip(RenderSlackMarkdown(in, map[string]string{"U99": "alice"}, nil))
+	out := ansi.Strip(RenderSlackMarkdown(in, map[string]string{"U99": "alice"}, nil, nil))
 	if !strings.Contains(out, "@alice") {
 		t.Errorf("expected '@alice' in output, got %q", out)
 	}
@@ -193,7 +193,7 @@ func TestUserMentionResolvesAndKeepsAt(t *testing.T) {
 // previously rendered as the raw <#CID> token.
 func TestBareChannelMentionResolvesViaMap(t *testing.T) {
 	in := "see <#C123>"
-	out := ansi.Strip(RenderSlackMarkdown(in, nil, map[string]string{"C123": "general"}))
+	out := ansi.Strip(RenderSlackMarkdown(in, nil, map[string]string{"C123": "general"}, nil))
 	if !strings.Contains(out, "#general") {
 		t.Errorf("expected '#general' in output, got %q", out)
 	}
@@ -207,21 +207,54 @@ func TestBareChannelMentionResolvesViaMap(t *testing.T) {
 // <#CID> token when the channel isn't in the resolution map.
 func TestBareChannelMentionUnresolvedFallsBack(t *testing.T) {
 	in := "see <#C999>"
-	out := ansi.Strip(RenderSlackMarkdown(in, nil, nil))
+	out := ansi.Strip(RenderSlackMarkdown(in, nil, nil, nil))
 	if strings.Contains(out, "<#C999>") {
 		t.Errorf("expected raw <#CID> token to be replaced, got %q", out)
 	}
 }
 
-// TestUnlabeledNonHTTPLinkSurvives confirms that <url|text> patterns where the
-// URL is NOT http(s) don't get gobbled by linkWithLabelRe. (Slack uses
-// <!subteam^S123|@team> for groups, etc.)
-func TestNonHTTPBracketedSurvives(t *testing.T) {
-	// Should not panic, should not render as a link. We only assert it doesn't
-	// crash and the output is non-empty.
-	out := RenderSlackMarkdown("ping <!subteam^S123|@team> please", nil, nil)
-	if out == "" {
-		t.Error("expected non-empty output")
+// TestSubteamMention confirms user-group ("subteam") mentions resolve to a
+// readable @handle rather than leaking the raw <!subteam^…> wire token, and
+// that the scheme-restricted link regexes don't gobble the inline-label form.
+func TestSubteamMention(t *testing.T) {
+	groups := map[string]string{"S123": "core-team"}
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"bare resolved via map", "ping <!subteam^S123> please", "ping @core-team please"},
+		{"inline label honored when no map hit", "ping <!subteam^S999|@platform> please", "ping @platform please"},
+		{"map wins over inline label", "ping <!subteam^S123|@stale> please", "ping @core-team please"},
+		{"unresolved bare falls back to @group", "ping <!subteam^S999> please", "ping @group please"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := ansi.Strip(RenderSlackMarkdown(tc.in, nil, nil, groups))
+			if out != tc.want {
+				t.Errorf("RenderSlackMarkdown(%q) = %q, want %q", tc.in, out, tc.want)
+			}
+		})
+	}
+}
+
+// TestBroadcastAndTeamMentions confirms broadcast (<!here> etc.) and team
+// (<!team^…>) tokens are converted to readable @-mentions instead of leaking.
+func TestBroadcastAndTeamMentions(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"<!here> heads up", "@here heads up"},
+		{"<!channel> heads up", "@channel heads up"},
+		{"<!everyone> heads up", "@everyone heads up"},
+		{"cc <!team^T123>", "cc @team"},
+	}
+	for _, tc := range cases {
+		out := ansi.Strip(RenderSlackMarkdown(tc.in, nil, nil, nil))
+		if out != tc.want {
+			t.Errorf("RenderSlackMarkdown(%q) = %q, want %q", tc.in, out, tc.want)
+		}
 	}
 }
 
@@ -300,7 +333,7 @@ func TestRenderAttachmentsWrappedFitsLimit(t *testing.T) {
 func TestWordWrapBareURLEachLineFitsLimit(t *testing.T) {
 	const limit = 50
 	in := "see <https://userevidence.slack.com/files/U05AZM7KJ1H/F0ATTEVCLUC/specright_roi_-_final_data_-_704193> please"
-	rendered := RenderSlackMarkdown(in, nil, nil)
+	rendered := RenderSlackMarkdown(in, nil, nil, nil)
 	got := WordWrap(rendered, limit)
 	for i, line := range strings.Split(got, "\n") {
 		if w := lipgloss.Width(line); w > limit {
@@ -357,7 +390,7 @@ func TestHTMLEntityDecoding(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			out := RenderSlackMarkdown(tc.in, nil, nil)
+			out := RenderSlackMarkdown(tc.in, nil, nil, nil)
 			plain := ansi.Strip(out)
 			if !strings.Contains(plain, tc.want) {
 				t.Errorf("expected %q in plain output, got %q", tc.want, plain)
@@ -370,7 +403,7 @@ func TestHTMLEntityDecoding(t *testing.T) {
 // are also decoded.
 func TestBlockquoteEntityDecoding(t *testing.T) {
 	in := "&gt; Hide &amp; Seek"
-	out := RenderSlackMarkdown(in, nil, nil)
+	out := RenderSlackMarkdown(in, nil, nil, nil)
 	plain := ansi.Strip(out)
 	if !strings.Contains(plain, "Hide & Seek") {
 		t.Errorf("expected %q in plain output, got %q", "Hide & Seek", plain)
@@ -442,7 +475,7 @@ func TestThreadBroadcastLabel(t *testing.T) {
 func TestEscapedAngleBracketsNotMistakenForMention(t *testing.T) {
 	// User typed literal "<@U123>" -- Slack escapes it.
 	in := "&lt;@U123&gt;"
-	out := RenderSlackMarkdown(in, map[string]string{"U123": "alice"}, nil)
+	out := RenderSlackMarkdown(in, map[string]string{"U123": "alice"}, nil, nil)
 	plain := ansi.Strip(out)
 	if strings.Contains(plain, "@alice") {
 		t.Errorf("escaped mention should not resolve, got %q", plain)

@@ -133,6 +133,9 @@ func TestStripSlackMarkup(t *testing.T) {
 		"U123": "Alice",
 		"U456": "Bob",
 	}
+	usergroupNames := map[string]string{
+		"S123": "core-team",
+	}
 	tests := []struct {
 		name     string
 		input    string
@@ -150,14 +153,16 @@ func TestStripSlackMarkup(t *testing.T) {
 		{"broadcast here", "<!here> heads up", "@here heads up"},
 		{"broadcast channel", "<!channel> heads up", "@channel heads up"},
 		{"broadcast everyone", "<!everyone> heads up", "@everyone heads up"},
-		{"subteam mention", "ping <!subteam^S123|@platform> please", "ping @platform please"},
+		{"subteam mention (label honored when no map hit)", "ping <!subteam^S999|@platform> please", "ping @platform please"},
+		{"bare subteam resolved via map", "ping <!subteam^S123> please", "ping @core-team please"},
+		{"unresolved bare subteam falls back", "ping <!subteam^S999> please", "ping @group please"},
 		{"markup chars stripped", "*bold* and _italic_ and ~strike~", "bold and italic and strike"},
 		{"code", "`code`", "code"},
 		{"empty", "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := StripSlackMarkup(tt.input, userNames)
+			result := StripSlackMarkup(tt.input, userNames, usergroupNames)
 			if result != tt.expected {
 				t.Errorf("StripSlackMarkup(%q) = %q, want %q", tt.input, result, tt.expected)
 			}
@@ -167,7 +172,7 @@ func TestStripSlackMarkup(t *testing.T) {
 
 func TestStripSlackMarkup_NilUserNames(t *testing.T) {
 	// Nil map should not panic; mentions fall back to user ID.
-	result := StripSlackMarkup("hi <@U123>", nil)
+	result := StripSlackMarkup("hi <@U123>", nil, nil)
 	if result != "hi @U123" {
 		t.Errorf("got %q, want %q", result, "hi @U123")
 	}
@@ -178,7 +183,7 @@ func TestStripSlackMarkup_Truncation(t *testing.T) {
 	for i := 0; i < 120; i++ {
 		long += "a"
 	}
-	result := StripSlackMarkup(long, nil)
+	result := StripSlackMarkup(long, nil, nil)
 	if len(result) > 103 {
 		t.Errorf("expected truncation, got length %d", len(result))
 	}

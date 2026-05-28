@@ -186,6 +186,7 @@ func reduceWorkspaceReady(a *App, m WorkspaceReadyMsg) tea.Cmd {
 		// SetUserNames last is the canonical state.
 		a.SetExternalUsers(m.ExternalUsers)
 		a.SetUserNames(m.UserNames)
+		a.SetUserGroupNames(m.UserGroupNames)
 		a.SetCustomEmoji(m.CustomEmoji)
 		a.currentUserID = m.UserID
 		a.activeTeamID = m.TeamID
@@ -257,6 +258,7 @@ func reduceWorkspaceSwitched(a *App, m WorkspaceSwitchedMsg) tea.Cmd {
 	// last is the canonical state.
 	a.SetExternalUsers(m.ExternalUsers)
 	a.SetUserNames(m.UserNames)
+	a.SetUserGroupNames(m.UserGroupNames)
 	a.SetCustomEmoji(m.CustomEmoji)
 	a.currentUserID = m.UserID
 	a.activeTeamID = m.TeamID

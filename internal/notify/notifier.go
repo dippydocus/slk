@@ -81,7 +81,7 @@ func ShouldNotify(ctx NotifyContext, channelID, userID, text, channelType string
 var (
 	userMentionRe    = regexp.MustCompile(`<@([A-Z0-9]+)>`)
 	channelMentionRe = regexp.MustCompile(`<#[A-Z0-9]+\|([^>]+)>`)
-	subteamMentionRe = regexp.MustCompile(`<!subteam\^[A-Z0-9]+\|([^>]+)>`)
+	subteamMentionRe = regexp.MustCompile(`<!subteam\^([A-Z0-9]+)(?:\|([^>]+))?>`)
 	broadcastRe      = regexp.MustCompile(`<!(here|channel|everyone)>`)
 	// Match both http(s) URLs and mailto: addresses; Slack
 	// auto-linkifies typed emails into <mailto:X|X>. Bare-link
@@ -93,10 +93,11 @@ var (
 )
 
 // StripSlackMarkup converts Slack-formatted text to plain text suitable for
-// OS notification bodies. User mentions are resolved against userNames; if
-// a user ID is missing from the map (or the map is nil) the raw user ID is
-// used as a fallback. Output is truncated to 100 characters with "..." suffix.
-func StripSlackMarkup(text string, userNames map[string]string) string {
+// OS notification bodies. User mentions are resolved against userNames and
+// group ("subteam") mentions against usergroupNames; if an ID is missing
+// from the map (or the map is nil) a readable fallback is used. Output is
+// truncated to 100 characters with "..." suffix.
+func StripSlackMarkup(text string, userNames, usergroupNames map[string]string) string {
 	text = channelMentionRe.ReplaceAllString(text, "#$1")
 	text = linkWithLabelRe.ReplaceAllString(text, "$2")
 	// Bare links: drop the mailto: scheme so notification bodies read
@@ -105,7 +106,20 @@ func StripSlackMarkup(text string, userNames map[string]string) string {
 		url := linkBareRe.FindStringSubmatch(match)[1]
 		return strings.TrimPrefix(url, "mailto:")
 	})
-	text = subteamMentionRe.ReplaceAllString(text, "$1")
+	// Group mentions: resolve <!subteam^S123> map-first, then the inline
+	// label, then a generic @group fallback.
+	text = subteamMentionRe.ReplaceAllStringFunc(text, func(match string) string {
+		parts := subteamMentionRe.FindStringSubmatch(match)
+		id, label := parts[1], parts[2]
+		name := usergroupNames[id]
+		if name == "" {
+			name = label
+		}
+		if name == "" {
+			name = "group"
+		}
+		return "@" + strings.TrimPrefix(name, "@")
+	})
 	text = broadcastRe.ReplaceAllString(text, "@$1")
 	text = userMentionRe.ReplaceAllStringFunc(text, func(match string) string {
 		userID := userMentionRe.FindStringSubmatch(match)[1]

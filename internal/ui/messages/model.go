@@ -220,25 +220,26 @@ type OpenImagePreviewMsg struct {
 }
 
 type Model struct {
-	messages     []MessageItem
-	selected     int
-	channelName  string
-	channelTopic string
-	channelType  string // "channel", "private", "dm", "group_dm" -- drives header glyph
-	loading      bool
-	spinnerFrame int // braille-spinner frame index for "Loading messages..." animation
-	avatarFn     AvatarFunc        // optional: returns half-block avatar for a userID
-	userNames    map[string]string // user ID -> display name for mention resolution
-	channelNames map[string]string // channel ID -> name for bare <#CID> resolution
+	messages       []MessageItem
+	selected       int
+	channelName    string
+	channelTopic   string
+	channelType    string // "channel", "private", "dm", "group_dm" -- drives header glyph
+	loading        bool
+	spinnerFrame   int               // braille-spinner frame index for "Loading messages..." animation
+	avatarFn       AvatarFunc        // optional: returns half-block avatar for a userID
+	userNames      map[string]string // user ID -> display name for mention resolution
+	channelNames   map[string]string // channel ID -> name for bare <#CID> resolution
+	usergroupNames map[string]string // usergroup ID -> handle for <!subteam^…> resolution
 
 	// Render cache -- invalidated when messages or width change.
 	// Each entry holds pre-bordered variants so selection movement does not
 	// re-invoke lipgloss per keypress.
-	cache       []viewEntry
-	cacheWidth  int
-	cacheMsgLen int
-	cacheSpacer       string // pre-rendered blank spacer line (1 row, full width, themed background)
-	cacheMoreBelow    string // pre-rendered "-- more below --" line
+	cache          []viewEntry
+	cacheWidth     int
+	cacheMsgLen    int
+	cacheSpacer    string // pre-rendered blank spacer line (1 row, full width, themed background)
+	cacheMoreBelow string // pre-rendered "-- more below --" line
 
 	// Chrome cache: header line(s). Depends on width, channelName, and
 	// channelTopic only -- never on selection or scroll position.
@@ -1269,6 +1270,14 @@ func (m *Model) SetChannelNames(names map[string]string) {
 	m.dirty()
 }
 
+// SetUserGroupNames sets the usergroup ID -> handle map used to resolve
+// bare <!subteam^S123> group mentions to a readable @handle.
+func (m *Model) SetUserGroupNames(names map[string]string) {
+	m.usergroupNames = names
+	m.cache = nil
+	m.dirty()
+}
+
 // EmojiContext bundles the emoji-image rendering dependencies. Held
 // by the Model and threaded through RenderSlackMarkdownWith when
 // building each message's body and reaction pills.
@@ -1420,13 +1429,13 @@ type entryPerfStats struct {
 	count int // number of messages processed
 
 	// renderMessagePlain sub-steps
-	bodyTotal        time.Duration // RenderSlackMarkdown + WordWrap + styles.MessageText.Render
-	reactionsTotal   time.Duration // pill rendering, emoji width, wrap math
-	reactionsCount   int
-	blockKitTotal    time.Duration // blockkit.Render for msg.Blocks
-	blockKitCount    int
-	legacyTotal      time.Duration // blockkit.RenderLegacy for msg.LegacyAttachments
-	legacyCount      int
+	bodyTotal      time.Duration // RenderSlackMarkdown + WordWrap + styles.MessageText.Render
+	reactionsTotal time.Duration // pill rendering, emoji width, wrap math
+	reactionsCount int
+	blockKitTotal  time.Duration // blockkit.Render for msg.Blocks
+	blockKitCount  int
+	legacyTotal    time.Duration // blockkit.RenderLegacy for msg.LegacyAttachments
+	legacyCount    int
 	// Sub-breakdown within legacyTotal. Sums across all
 	// blockkit.RenderLegacy calls in the loop, attributing the cost
 	// across text rendering (renderTextLines for pretext / text /
@@ -1450,8 +1459,8 @@ type entryPerfStats struct {
 	legacyImgRenderImageCount int
 	legacyImgPlaceholderTotal time.Duration
 	legacyImgPlaceholderCount int
-	attachmentsTotal time.Duration // imgRenderer.RenderBlock loop over msg.Attachments
-	attachmentsCount int
+	attachmentsTotal          time.Duration // imgRenderer.RenderBlock loop over msg.Attachments
+	attachmentsCount          int
 
 	// renderMessageEntry sub-steps (post renderMessagePlain)
 	borderWrapTotal time.Duration // borderFill/borderInvis/borderSelect renders + RepaintBgToSelectionTint
@@ -1746,12 +1755,13 @@ func (m *Model) blockkitContext(msg MessageItem, userNames, channelNames map[str
 		// emoji on first reveal. Acceptable.
 		RenderText: func(s string, un map[string]string) string {
 			return RenderSlackMarkdownWith(s, RenderSlackMarkdownOpts{
-				UserNames:    un,
-				ChannelNames: channelNames,
-				PlaceCtx:     m.emojiCtx.PlaceCtx,
-				EmojiCells:   m.emojiCtx.Cells,
-				Customs:      m.emojiCtx.Customs,
-				EmojiFlushes: nil,
+				UserNames:      un,
+				ChannelNames:   channelNames,
+				UserGroupNames: m.usergroupNames,
+				PlaceCtx:       m.emojiCtx.PlaceCtx,
+				EmojiCells:     m.emojiCtx.Cells,
+				Customs:        m.emojiCtx.Customs,
+				EmojiFlushes:   nil,
 			})
 		},
 		WrapText: WordWrap,
@@ -1803,12 +1813,13 @@ func (m *Model) renderMessagePlain(msg MessageItem, width int, avatarStr string,
 	// emoji flushes land in the same per-message `flushes` named-return
 	// slice the View() loop walks for inline-image attachments.
 	bodyOpts := RenderSlackMarkdownOpts{
-		UserNames:    userNames,
-		ChannelNames: channelNames,
-		PlaceCtx:     m.emojiCtx.PlaceCtx,
-		EmojiCells:   m.emojiCtx.Cells,
-		Customs:      m.emojiCtx.Customs,
-		EmojiFlushes: &flushes,
+		UserNames:      userNames,
+		ChannelNames:   channelNames,
+		UserGroupNames: m.usergroupNames,
+		PlaceCtx:       m.emojiCtx.PlaceCtx,
+		EmojiCells:     m.emojiCtx.Cells,
+		Customs:        m.emojiCtx.Customs,
+		EmojiFlushes:   &flushes,
 	}
 	text := styles.MessageText.Render(WordWrap(RenderSlackMarkdownWith(MessageTextSource(msg), bodyOpts), contentWidth))
 	if stats != nil {
@@ -1993,7 +2004,7 @@ func (m *Model) renderMessagePlain(msg MessageItem, width int, avatarStr string,
 		broadcastLabel = styles.Timestamp.Render("\u21b3 replied to a thread") + "\n"
 		preAttachmentRows++ // the broadcast label occupies its own row
 	}
-	preAttachmentRows++                       // username + ts row
+	preAttachmentRows++                        // username + ts row
 	preAttachmentRows += lipgloss.Height(text) // wrapped body text
 
 	// contentColBase is the display column at which message content
@@ -2201,8 +2212,6 @@ func (m *Model) renderMessagePlain(msg MessageItem, width int, avatarStr string,
 	// would show blank cells where placeholder runes were rendered.
 	return msgContent, append(allFlushes, flushes...), allSixel, hits, reactionHits
 }
-
-
 
 // placeAvatarBeside renders the avatar to the left of the message content.
 // The avatar is 4 cols wide, 2 rows tall. Message content flows to the right.

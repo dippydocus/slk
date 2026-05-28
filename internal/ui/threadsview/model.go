@@ -82,10 +82,11 @@ func borderFillStyle() lipgloss.Style {
 
 // Model holds the threads-list state.
 type Model struct {
-	summaries  []cache.ThreadSummary
-	userNames    map[string]string
-	channelNames map[string]string
-	selfUserID string
+	summaries      []cache.ThreadSummary
+	userNames      map[string]string
+	channelNames   map[string]string
+	usergroupNames map[string]string
+	selfUserID     string
 
 	selected int
 	yOffset  int
@@ -175,6 +176,21 @@ func (m *Model) SetChannelNames(names map[string]string) {
 		return
 	}
 	m.channelNames = names
+	m.dirty()
+}
+
+// SetUserGroupNames sets the usergroup ID -> handle map used to resolve
+// bare <!subteam^S123> mentions. No-op when the new map matches the
+// current one. Safe with the equality short-circuit because the map
+// reference only changes on workspace switch, never mutated in place.
+func (m *Model) SetUserGroupNames(names map[string]string) {
+	if names == nil {
+		names = map[string]string{}
+	}
+	if stringMapsEqual(m.usergroupNames, names) {
+		return
+	}
+	m.usergroupNames = names
 	m.dirty()
 }
 
@@ -640,7 +656,7 @@ func (m *Model) renderCard(s cache.ThreadSummary, width int, selected bool) []st
 	if s.ParentText == "" && s.ParentUserID == "" {
 		previewBody = mutedStyle().Render("(parent not loaded)")
 	} else {
-		preview := messages.RenderSlackMarkdown(s.ParentText, m.userNames, m.channelNames)
+		preview := messages.RenderSlackMarkdown(s.ParentText, m.userNames, m.channelNames, m.usergroupNames)
 		preview = strings.ReplaceAll(preview, "\n", " ")
 		previewMax := contentWidth - 4
 		if previewMax < 0 {
